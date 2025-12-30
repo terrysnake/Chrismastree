@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 纽约之夜圣诞树 - 辉光版</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Times New Roman', serif;
+        }
+        #info {
+            position: absolute;
+            top: 40px;
+            width: 100%;
+            text-align: center;
+            color: #fff;
+            pointer-events: none;
+            z-index: 100;
+        }
+        .title {
+            font-size: 3.5em;
+            font-weight: 200;
+            letter-spacing: 15px;
+            text-shadow: 0 0 20px rgba(255, 215, 0, 0.6);
+            margin: 0;
+            text-transform: uppercase;
+        }
+        #gesture-ui {
+            position: absolute;
+            bottom: 60px;
+            left: 30px;
+            z-index: 200;
+        }
+        button {
+            background: rgba(212, 175, 55, 0.1);
+            border: 1px solid rgba(212, 175, 55, 0.5);
+            color: #d4af37;
+            padding: 15px 30px;
+            border-radius: 4px;
+            cursor: pointer;
+            backdrop-filter: blur(15px);
+            transition: 0.4s;
+            font-size: 14px;
+            letter-spacing: 2px;
+        }
+        button:hover {
+            background: rgba(212, 175, 55, 0.3);
+            box-shadow: 0 0 20px rgba(212, 175, 55, 0.4);
+        }
+        #status {
+            color: #d4af37;
+            font-size: 12px;
+            margin-top: 15px;
+            display: none;
+        }
+        #canvas-container { width: 100vw; height: 100vh; }
+        #video-element { display: none; }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <h1 class="title">Radiant New York</h1>
+        <p style="color: rgba(212, 175, 55, 0.9); letter-spacing: 5px;">THE BLOOM EDITION</p>
+    </div>
+
+    <div id="gesture-ui">
+        <button id="start-gesture">ACTIVATE GESTURE SENSOR</button>
+        <div id="status">SENSOR TRACKING ACTIVE...</div>
+    </div>
+    
+    <div id="canvas-container"></div>
+    <video id="video-element" playsinline></video>
+
+    <!-- 基础 Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <!-- 后期处理所需组件 (从 CDN 引入) -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+    <!-- 手势控制 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        let scene, camera, renderer, clock, composer;
+        let treeGroup, treeParticles, snowParticles, starGroup;
+        let ledLights = [], ornaments = [];
+        let targetRotationX = 0.2, targetRotationY = 0;
+        let isGestureActive = false;
+
+        init();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000103);
+            scene.fog = new THREE.FogExp2(0x000103, 0.006);
+
+            camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 1, 2000);
+            camera.position.set(0, 25, 130);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            // 使用 ACES Filmic Tone Mapping 提升光影质感
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.2;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 配置辉光效果
+            const renderScene = new THREE.RenderPass(scene, camera);
+            const bloomPass = new THREE.UnrealBloomPass(
+                new THREE.Vector2(window.innerWidth, window.innerHeight),
+                1.5,  // 强度 (Strength)
+                0.4,  // 半径 (Radius)
+                0.85  // 阈值 (Threshold)
+            );
+            
+            composer = new THREE.EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            clock = new THREE.Clock();
+            treeGroup = new THREE.Group();
+            scene.add(treeGroup);
+
+            // 初始化场景
+            createLuxGround();
+            createMajesticTree();
+            createDenseLEDs();
+            createClassicOrnaments();
+            createSwarovskiStar();
+            createUrbanSnow();
+
+            // 环境光加强
+            scene.add(new THREE.AmbientLight(0x404040, 0.5));
+            
+            // 顶星的主点光源
+            const starLight = new THREE.PointLight(0xfff0dd, 4, 150);
+            starLight.position.set(0, 42, 0);
+            treeGroup.add(starLight);
+
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('mousedown', onMouseDown);
+            document.addEventListener('wheel', onWheel);
+            document.getElementById('start-gesture').addEventListener('click', initHandTracking);
+        }
+
+        function createLuxGround() {
+            const geometry = new THREE.PlaneGeometry(3000, 3000);
+            const material = new THREE.MeshStandardMaterial({ 
+                color: 0x020202,
+                roughness: 0.1,
+                metalness: 0.8
+            });
+            const ground = new THREE.Mesh(geometry, material);
+            ground.rotation.x = -Math.PI / 2;
+            ground.position.y = -40;
+            scene.add(ground);
+        }
+
+        function createMajesticTree() {
+            const count = 40000; // 极高粒子密度
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(count * 3);
+            const cols = new Float32Array(count * 3);
+
+            const c1 = new THREE.Color(0x011f0a); // 极深绿
+            const c2 = new THREE.Color(0x053d16); 
+
+            for (let i = 0; i < count; i++) {
+                const ratio = Math.pow(i / count, 0.8);
+                const height = ratio * 85;
+                const radius = (1 - ratio) * 35;
+                const layer = Math.sin(height * 0.5) * 2;
+                const angle = i * 0.15;
+
+                pos[i*3] = Math.cos(angle) * (radius + layer) + (Math.random()-0.5)*2.5;
+                pos[i*3+1] = height - 40;
+                pos[i*3+2] = Math.sin(angle) * (radius + layer) + (Math.random()-0.5)*2.5;
+
+                const c = c1.clone().lerp(c2, Math.random());
+                cols[i*3] = c.r;
+                cols[i*3+1] = c.g;
+                cols[i*3+2] = c.b;
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+
+            treeParticles = new THREE.Points(geo, new THREE.PointsMaterial({
+                size: 0.22,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.85
+            }));
+            treeGroup.add(treeParticles);
+        }
+
+        function createDenseLEDs() {
+            const ledCount = 3000; // 灯光数量翻倍
+            const colors = [0xffffff, 0xff0000, 0x00aaff, 0xffd700, 0x00ff00, 0xff00ff];
+            
+            for (let i = 0; i < ledCount; i++) {
+                const ratio = Math.random();
+                const height = ratio * 82;
+                const radius = (1 - ratio) * 34;
+                const angle = Math.random() * Math.PI * 2;
+
+                const led = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.25, 8, 8),
+                    new THREE.MeshStandardMaterial({ 
+                        color: colors[i % colors.length],
+                        emissive: colors[i % colors.length],
+                        emissiveIntensity: 5.0 // 极高强度触发辉光
+                    })
+                );
+                
+                led.position.set(Math.cos(angle)*radius, height - 40, Math.sin(angle)*radius);
+                led.userData = { 
+                    blinkSpeed: 0.3 + Math.random() * 2,
+                    phase: Math.random() * Math.PI,
+                    intensity: 2.0 + Math.random() * 8.0
+                };
+                
+                ledLights.push(led);
+                treeGroup.add(led);
+            }
+        }
+
+        function createClassicOrnaments() {
+            const colors = [0xff0000, 0xffd700, 0x0055ff, 0xffffff];
+            for (let i = 0; i < 100; i++) {
+                const ratio = Math.random();
+                const radius = (1 - ratio) * 33;
+                const height = ratio * 80 - 40;
+                const angle = Math.random() * Math.PI * 2;
+
+                const ball = new THREE.Mesh(
+                    new THREE.SphereGeometry(1.5, 16, 16),
+                    new THREE.MeshStandardMaterial({
+                        color: colors[i % colors.length],
+                        roughness: 0.05,
+                        metalness: 0.95
+                    })
+                );
+                ball.position.set(Math.cos(angle)*radius, height, Math.sin(angle)*radius);
+                ornaments.push(ball);
+                treeGroup.add(ball);
+            }
+        }
+
+        function createSwarovskiStar() {
+            starGroup = new THREE.Group();
+            
+            const createRay = (len, width) => {
+                const geo = new THREE.ConeGeometry(width, len, 8);
+                const mat = new THREE.MeshStandardMaterial({ 
+                    color: 0xffffff, 
+                    emissive: 0xffffff,
+                    emissiveIntensity: 10.0 // 星星是全场最亮的点
+                });
+                return new THREE.Mesh(geo, mat);
+            };
+
+            const axes = [
+                new THREE.Vector3(1,0,0), new THREE.Vector3(-1,0,0),
+                new THREE.Vector3(0,1,0), new THREE.Vector3(0,-1,0),
+                new THREE.Vector3(0,0,1), new THREE.Vector3(0,0,-1),
+                new THREE.Vector3(1,1,1).normalize(), new THREE.Vector3(-1,-1,-1).normalize(),
+                new THREE.Vector3(1,-1,1).normalize(), new THREE.Vector3(-1,1,-1).normalize(),
+                new THREE.Vector3(-1,1,1).normalize(), new THREE.Vector3(1,-1,-1).normalize()
+            ];
+
+            axes.forEach((axis, i) => {
+                const ray = createRay(i < 6 ? 12 : 7, 0.45);
+                ray.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+                starGroup.add(ray);
+            });
+
+            const core = new THREE.Mesh(
+                new THREE.IcosahedronGeometry(2.5, 4),
+                new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 15 })
+            );
+            starGroup.add(core);
+
+            starGroup.position.y = 45;
+            treeGroup.add(starGroup);
+        }
+
+        function createUrbanSnow() {
+            const count = 5000;
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(count * 3);
+            for (let i = 0; i < count; i++) {
+                pos[i*3] = (Math.random()-0.5)*600;
+                pos[i*3+1] = Math.random()*500 - 100;
+                pos[i*3+2] = (Math.random()-0.5)*600;
+            }
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            snowParticles = new THREE.Points(geo, new THREE.PointsMaterial({
+                size: 0.9, color: 0xffffff, transparent: true, opacity: 0.4
+            }));
+            scene.add(snowParticles);
+        }
+
+        async function initHandTracking() {
+            const video = document.getElementById('video-element');
+            const status = document.getElementById('status');
+            try {
+                const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+                hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6 });
+                hands.onResults((res) => {
+                    if (res.multiHandLandmarks && res.multiHandLandmarks[0]) {
+                        const pt = res.multiHandLandmarks[0][9]; 
+                        targetRotationY = (1 - pt.x - 0.5) * 5; 
+                        targetRotationX = (pt.y - 0.5) * 1.5;
+                        status.style.display = 'block';
+                    } else { status.style.display = 'none'; }
+                });
+                const cam = new Camera(video, { onFrame: async () => await hands.send({ image: video }), width: 640, height: 480 });
+                await cam.start();
+                isGestureActive = true;
+                document.getElementById('start-gesture').style.display = 'none';
+            } catch (e) { console.error(e); }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function onMouseDown(e) {
+            const onMove = (me) => {
+                targetRotationY += me.movementX * 0.005;
+                targetRotationX += me.movementY * 0.005;
+            };
+            const onUp = () => {
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+            };
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        }
+
+        function onWheel(e) {
+            camera.position.z = Math.max(60, Math.min(400, camera.position.z + e.deltaY * 0.1));
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+
+            if (!isGestureActive) targetRotationY += 0.002;
+
+            treeGroup.rotation.y += (targetRotationY - treeGroup.rotation.y) * 0.05;
+            treeGroup.rotation.x += (targetRotationX - treeGroup.rotation.x) * 0.05;
+
+            if (starGroup) {
+                starGroup.rotation.y += 0.01;
+                const s = 1 + Math.sin(time * 2.5) * 0.15;
+                starGroup.scale.set(s, s, s);
+            }
+
+            // LED 模拟真实钨丝灯或强力 LED 的闪烁效果
+            ledLights.forEach(led => {
+                const brightness = Math.max(0.2, Math.sin(time * led.userData.blinkSpeed + led.userData.phase));
+                led.material.emissiveIntensity = brightness * led.userData.intensity;
+                
+                // 让最亮的灯看起来稍微变大一点（模拟视觉过曝）
+                if (brightness > 0.9) led.scale.setScalar(1.6);
+                else led.scale.setScalar(1.0);
+            });
+
+            const snow = snowParticles.geometry.attributes.position.array;
+            for (let i = 0; i < snow.length; i += 3) {
+                snow[i + 1] -= 0.15;
+                snow[i] += Math.sin(time + i) * 0.03;
+                if (snow[i + 1] < -100) snow[i + 1] = 400;
+            }
+            snowParticles.geometry.attributes.position.needsUpdate = true;
+
+            // 使用 composer 而不是直接 renderer
+            composer.render();
+        }
+    </script>
+</body>
+</html>
